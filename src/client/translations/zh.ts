@@ -209,6 +209,8 @@ export const zh: Record<VoiceCliKey, string> = {
   'settings.saving': '正在保存…',
   'settings.saved': '设置已保存。',
   'settings.saveFailed': '无法保存设置，请重试。',
+  'settings.saveInvalidPath': '无法保存该路径：它必须指向一个可执行的现有文件（模型文件夹则必须是现有文件夹）。',
+  'settings.saveCliNotVerified': '无法保存该程序：它未以 audio.cpp 的身份响应。请检查 audiocpp_cli 的路径及其 --version 输出。',
   'settings.downloadBusySave': '正在下载模型。下载完成后将保存您的更改。',
   'settings.readOnly': '此配置文件中的设置为只读。',
   'settings.cliFound': '已找到 audio.cpp {version}。',

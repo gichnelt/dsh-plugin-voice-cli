@@ -34,6 +34,7 @@ import { ApiFailure } from '../src/client/api.ts'
 import { SettingsPage, formatByteSize, type SettingsPageProps } from '../src/client/SettingsPage.tsx'
 import type { DirectoryPickerOwnerProps } from '../src/client/SettingsPage.tsx'
 import type { Translate } from '../src/client/VoiceButton.tsx'
+import * as links from '../src/client/links.ts'
 
 const t: Translate = (key, params) => {
   let value: string = (en as Record<string, string>)[key] ?? key
@@ -163,7 +164,11 @@ describe('SettingsPage', () => {
     }
     const repoLink = links[3]!
     expect(repoLink.href).toBe('https://github.com/0xShug0/audio.cpp')
-    expect(repoLink.querySelector('img')?.getAttribute('src')).toContain('github.com/0xShug0.png')
+    expect(repoLink.querySelector('img')).toBeNull()
+    expect(repoLink.querySelector('.vc-creditAvatar')?.getAttribute('data-initials')).toBe('0x')
+    expect(document.querySelector('img[src^="http"]')).toBeNull()
+    expect(document.querySelector('img[src^="https"]')).toBeNull()
+    expect('AUDIO_CPP_CREATOR_AVATAR_URL' in links).toBe(false)
     const starLink = screen.getByRole('link', { name: en['credits.starPlugin'] }) as HTMLAnchorElement
     expect(starLink.href).toBe('https://github.com/EiffelBS/dsh-plugin-voice-cli')
     expect(starLink.target).toBe('_blank')

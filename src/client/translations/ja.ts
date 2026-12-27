@@ -209,6 +209,8 @@ export const ja: Record<VoiceCliKey, string> = {
   'settings.saving': '保存中…',
   'settings.saved': '設定を保存しました。',
   'settings.saveFailed': '設定を保存できませんでした。もう一度お試しください。',
+  'settings.saveInvalidPath': 'そのパスは保存されませんでした。既存の実行ファイル（モデルフォルダーの場合は既存のフォルダー）を指定してください。',
+  'settings.saveCliNotVerified': 'audio.cpp として応答しなかったため、そのプログラムは保存されませんでした。audiocpp_cli のパスと --version の出力を確認してください。',
   'settings.downloadBusySave': 'モデルをダウンロード中です。変更はダウンロード完了後に保存されます。',
   'settings.readOnly': 'このプロファイルでは設定は読み取り専用です。',
   'settings.cliFound': 'audio.cpp {version} を検出しました。',

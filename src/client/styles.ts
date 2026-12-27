@@ -87,7 +87,8 @@ export const CLIENT_CSS = `
 .vc-creditBadge { display: inline-flex; align-items: center; gap: 8px; padding: 5px 14px 5px 6px; border: 0.5px solid var(--dsw-alias-border-l1); border-radius: 999px; background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-primary); font-size: 12px; line-height: 1.4; text-decoration: none; }
 .vc-creditBadge:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .vc-creditBadge:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }
-.vc-creditAvatar { border-radius: 50%; flex: none; background: var(--dsw-alias-bg-layer-1); }
+.vc-creditAvatar { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; border-radius: 50%; flex: none; background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-secondary); font-size: 10px; font-weight: 600; line-height: 1; letter-spacing: 0.02em; }
+.vc-creditAvatar::before { content: attr(data-initials); }
 .vc-creditBadgeName { font-weight: 600; }
 .vc-creditBadgeBy { color: var(--dsw-alias-label-secondary); }
 .vc-settingsHeadRow { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 14px; }

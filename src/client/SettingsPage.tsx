@@ -33,7 +33,6 @@ import {
 } from './install-guidance.ts'
 import { groupModelsByFamily, readingVoicePatch, speechModelPatch } from './model-selection.ts'
 import {
-  AUDIO_CPP_CREATOR_AVATAR_URL,
   AUDIO_CPP_CREATOR_NAME,
   AUDIO_CPP_LATEST_RELEASE_URL,
   AUDIO_CPP_REPO_URL,
@@ -368,7 +367,13 @@ export function SettingsPage(props: SettingsPageProps): ReactNode {
             }
             applyDraft(restored)
           }
-          setSaveNotice({ tone: 'error', key: 'settings.saveFailed' })
+          const code = failureCode(error)
+          const key = code === 'invalid-path'
+            ? 'settings.saveInvalidPath'
+            : code === 'cli-not-verified'
+              ? 'settings.saveCliNotVerified'
+              : 'settings.saveFailed'
+          setSaveNotice({ tone: 'error', key })
           return
         }
         if (unmountedRef.current) return
@@ -1020,14 +1025,7 @@ export function SettingsPage(props: SettingsPageProps): ReactNode {
           </div>
           <div className="vc-credits">
             <a className="vc-creditBadge" href={AUDIO_CPP_REPO_URL} target="_blank" rel="noopener noreferrer">
-              <img
-                className="vc-creditAvatar"
-                src={AUDIO_CPP_CREATOR_AVATAR_URL}
-                alt=""
-                width={26}
-                height={26}
-                loading="lazy"
-              />
+              <span className="vc-creditAvatar" aria-hidden="true" data-initials={AUDIO_CPP_CREATOR_NAME.slice(0, 2)} />
               <span className="vc-creditBadgeBy">{t('credits.poweredBy')}</span>
               <span className="vc-creditBadgeName">audio.cpp</span>
               <span className="vc-creditBadgeBy">{t('credits.createdBy')} @{AUDIO_CPP_CREATOR_NAME}</span>

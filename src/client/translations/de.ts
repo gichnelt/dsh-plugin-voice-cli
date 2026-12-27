@@ -209,6 +209,8 @@ export const de: Record<VoiceCliKey, string> = {
   'settings.saving': 'Speichern…',
   'settings.saved': 'Einstellungen gespeichert.',
   'settings.saveFailed': 'Die Einstellungen konnten nicht gespeichert werden. Versuchen Sie es erneut.',
+  'settings.saveInvalidPath': 'Dieser Pfad wurde nicht gespeichert: Er muss auf eine vorhandene ausführbare Datei zeigen (beim Modellordner auf einen vorhandenen Ordner).',
+  'settings.saveCliNotVerified': 'Dieses Programm wurde nicht gespeichert, weil es sich nicht als audio.cpp ausgegeben hat. Prüfen Sie den Pfad zu audiocpp_cli und die Ausgabe von --version.',
   'settings.downloadBusySave': 'Ein Modell wird heruntergeladen. Ihre Änderungen werden gespeichert, sobald der Download abgeschlossen ist.',
   'settings.readOnly': 'Die Einstellungen sind in diesem Profil schreibgeschützt.',
   'settings.cliFound': 'audio.cpp {version} gefunden.',

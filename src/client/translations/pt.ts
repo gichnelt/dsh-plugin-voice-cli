@@ -209,6 +209,8 @@ export const pt: Record<VoiceCliKey, string> = {
   'settings.saving': 'Salvando…',
   'settings.saved': 'Configurações salvas.',
   'settings.saveFailed': 'Não foi possível salvar as configurações. Tente novamente.',
+  'settings.saveInvalidPath': 'Esse caminho não foi salvo: ele deve apontar para um arquivo executável existente (ou uma pasta existente, no caso da pasta de modelos).',
+  'settings.saveCliNotVerified': 'Esse programa não foi salvo porque não respondeu como audio.cpp. Verifique o caminho do audiocpp_cli e a saída de --version.',
   'settings.downloadBusySave': 'Um modelo está sendo baixado. Suas alterações serão salvas quando o download terminar.',
   'settings.readOnly': 'As configurações são somente leitura neste perfil.',
   'settings.cliFound': 'audio.cpp {version} encontrado.',
