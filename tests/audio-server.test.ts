@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ChildProcess } from 'node:child_process'
@@ -69,6 +69,8 @@ interface FakeServer {
   mode: {
     healthOk: boolean
     modelsPath: string | undefined
+    modelsId: string | undefined
+    omitModelsPath: boolean
     transcriptionStatus: number
     transcriptionText: string
     transcriptionHangs: boolean
@@ -94,6 +96,8 @@ function makeFakeServer(cliDir: string, modelPath: string): FakeServer {
   const mode: FakeServer['mode'] = {
     healthOk: true,
     modelsPath: modelPath,
+    modelsId: undefined,
+    omitModelsPath: false,
     transcriptionStatus: 200,
     transcriptionText: 'Bonjour le monde',
     transcriptionHangs: false,
@@ -106,9 +110,15 @@ function makeFakeServer(cliDir: string, modelPath: string): FakeServer {
       return fakeResponse(200, 'ok')
     }
     if (href.endsWith('/v1/models')) {
+      const lastSpawn = spawnArgs[spawnArgs.length - 1]
+      const idIndex = lastSpawn?.args.indexOf('--model-id') ?? -1
+      const spawnedId = idIndex >= 0 ? lastSpawn!.args[idIndex + 1] : undefined
+      const entryId = mode.modelsId ?? spawnedId ?? 'voice-cli'
       const entries = mode.modelsPath === undefined
         ? [{ id: 'someone-else', loaded: true }]
-        : [{ id: 'voice-cli', path: mode.modelsPath, loaded: true, family: 'crisperwhisper' }]
+        : mode.omitModelsPath
+          ? [{ id: entryId, loaded: true }]
+          : [{ id: entryId, path: mode.modelsPath, loaded: true, family: 'crisperwhisper' }]
       return fakeResponse(200, JSON.stringify({ object: 'list', data: entries }))
     }
     if (href.endsWith('/v1/audio/transcriptions')) {
@@ -196,10 +206,17 @@ describe('audio.cpp server resolution helpers', () => {
     expect(parseServerModels('{"nope":[]}')).toEqual([])
   })
 
-  it('compares model paths under platform case rules', () => {
-    expect(sameModelPath('E:/Models/M.gguf', 'e:/models/m.gguf', 'win32')).toBe(true)
-    expect(sameModelPath('/opt/Models/M.gguf', '/opt/models/m.gguf', 'linux')).toBe(false)
-    expect(sameModelPath('/a/m.gguf', '/a/m.gguf', 'linux')).toBe(true)
+  it('compares canonical model paths and refuses paths that cannot be resolved', () => {
+    const fx = fixture()
+    expect(sameModelPath(fx.modelPath, fx.modelPath, 'linux')).toBe(true)
+    expect(sameModelPath(fx.modelPath, fx.model2Path, 'linux')).toBe(false)
+    expect(sameModelPath(fx.modelPath, join(fx.root, 'missing.gguf'), 'linux')).toBe(false)
+    expect(sameModelPath('E:/Models/M.gguf', 'e:/models/m.gguf', 'win32')).toBe(false)
+    if (process.platform !== 'win32') {
+      const link = join(fx.root, 'model-link.gguf')
+      symlinkSync(fx.modelPath, link)
+      expect(sameModelPath(link, fx.modelPath, 'linux')).toBe(true)
+    }
   })
 
   it('requires the audio.cpp version line from --version probes', async () => {
@@ -222,11 +239,14 @@ describe('PersistentAudioServer', () => {
     expect(server.state()).toBe('ready')
     const started = fake.spawnArgs[0]!
     expect(started.file).toBe(fx.serverPath)
+    const idIndex = started.args.indexOf('--model-id')
+    const modelId = idIndex >= 0 ? started.args[idIndex + 1] : ''
+    expect(modelId).toMatch(/^voice-cli-[0-9a-f]{32}$/)
     expect(started.args).toEqual(expect.arrayContaining([
       '--task', 'asr',
       '--model', fx.modelPath,
       '--family', 'crisperwhisper',
-      '--model-id', 'voice-cli',
+      '--model-id', modelId,
       '--backend', 'cuda',
       '--device', '0',
       '--host', '127.0.0.1',
@@ -237,7 +257,7 @@ describe('PersistentAudioServer', () => {
     ]))
     expect(fake.transcriptionForms).toHaveLength(2)
     const first = fake.transcriptionForms[0]!
-    expect(first.get('model')).toBe('voice-cli')
+    expect(first.get('model')).toBe(modelId)
     expect(first.get('language')).toBe('fr')
     const file = first.get('file') as File
     expect(file.name).toBe('recording.wav')
@@ -246,6 +266,56 @@ describe('PersistentAudioServer', () => {
 
     server.dispose()
     expect(fake.children[0]!.killSignals).toContain('SIGTERM')
+  })
+
+  it('uses a fresh random model id for every server start', async () => {
+    const fx = fixture()
+    const fake = makeFakeServer(fx.cliDir, fx.modelPath)
+    const server = new PersistentAudioServer(fake.deps)
+    await server.transcribe(requestFor(fx))
+    await server.stop()
+    await server.transcribe(requestFor(fx))
+    const modelIds = fake.spawnArgs.map(entry => entry.args[entry.args.indexOf('--model-id') + 1])
+    expect(modelIds).toHaveLength(2)
+    expect(modelIds[0]).toMatch(/^voice-cli-[0-9a-f]{32}$/)
+    expect(modelIds[1]).not.toBe(modelIds[0])
+    server.dispose()
+  })
+
+  it('rejects a forged model list with a missing path and never sends a transcription', async () => {
+    const fx = fixture()
+    const fake = makeFakeServer(fx.cliDir, fx.modelPath)
+    fake.mode.omitModelsPath = true
+    const server = new PersistentAudioServer(fake.deps)
+    await expect(server.transcribe(requestFor(fx))).rejects.toBeInstanceOf(AudioServerError)
+    expect(fake.transcriptionForms).toHaveLength(0)
+    expect(fake.children[0]!.killSignals.length).toBeGreaterThan(0)
+    expect(server.state()).toBe('failed')
+    server.dispose()
+  })
+
+  it('rejects a port squatter that answers with a different model id', async () => {
+    const fx = fixture()
+    const fake = makeFakeServer(fx.cliDir, fx.modelPath)
+    fake.mode.modelsId = 'voice-cli-squatter'
+    const server = new PersistentAudioServer(fake.deps)
+    await expect(server.transcribe(requestFor(fx))).rejects.toBeInstanceOf(AudioServerError)
+    expect(fake.transcriptionForms).toHaveLength(0)
+    expect(fake.children[0]!.killSignals.length).toBeGreaterThan(0)
+    expect(server.state()).toBe('failed')
+    server.dispose()
+  })
+
+  it('rejects a port squatter that answers with another model path', async () => {
+    const fx = fixture()
+    const fake = makeFakeServer(fx.cliDir, fx.modelPath)
+    fake.mode.modelsPath = fx.model2Path
+    const server = new PersistentAudioServer(fake.deps)
+    await expect(server.transcribe(requestFor(fx))).rejects.toBeInstanceOf(AudioServerError)
+    expect(fake.transcriptionForms).toHaveLength(0)
+    expect(fake.children[0]!.killSignals.length).toBeGreaterThan(0)
+    expect(server.state()).toBe('failed')
+    server.dispose()
   })
 
   it('passes the chosen idle-unload step to the server and restarts when it changes', async () => {

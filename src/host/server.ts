@@ -29,15 +29,27 @@
  * registered and the transcription request triggers the reload upstream.
  */
 import { spawn, type ChildProcess } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { realpathSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { dirname, join, resolve } from 'node:path'
 import { normalizeIdleUnloadMs } from '../protocol.ts'
 import { VoiceCliError } from './errors.ts'
+import { childEnv } from './child-env.ts'
 import { captureCommand, isFile, parseVersionOutput } from './cli.ts'
 import { installFileCandidates } from './install-layout.ts'
 
-/** Model id the pinned server is started with (--model-id); stable across audio.cpp versions. */
-export const SERVER_MODEL_ID = 'voice-cli'
+/** Prefix of the per-start random model id passed to the pinned server. */
+export const SERVER_MODEL_ID_PREFIX = 'voice-cli'
+
+/**
+ * Generate a fresh random model id for one server start. A second process
+ * racing for the released port cannot guess the id, so a forged `/health`
+ * and `/v1/models` answer is rejected by verifyModel().
+ */
+export function createModelId(random: (size: number) => Buffer = randomBytes): string {
+  return `${SERVER_MODEL_ID_PREFIX}-${random(16).toString('hex')}`
+}
 
 const STARTUP_TIMEOUT_MS = 120_000
 const HEALTH_POLL_MS = 200
@@ -87,6 +99,8 @@ export interface AudioServerDeps {
   probeVersion?: (serverPath: string) => Promise<string | undefined>
   now?: () => number
   startupTimeoutMs?: number
+  /** Test seam for the per-start random model id. */
+  modelIdFactory?: () => string
 }
 
 /** Executable file name for the audio.cpp server on one platform. */
@@ -154,17 +168,27 @@ export function parseServerModels(text: string): ServerModelEntry[] {
   return entries
 }
 
-/** Whether two model paths name the same file, under the platform's case rules. */
+/**
+ * Whether two model paths name the same file after realpath resolution.
+ * A path that cannot be resolved is not accepted: /v1/models must report an
+ * existing canonical path matching the model that was started.
+ */
 export function sameModelPath(left: string, right: string, platform: NodeJS.Platform = process.platform): boolean {
-  const a = resolve(left)
-  const b = resolve(right)
+  let a: string
+  let b: string
+  try {
+    a = realpathSync(left)
+    b = realpathSync(right)
+  } catch {
+    return false
+  }
   return platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
 }
 
 function defaultSpawn(file: string, args: readonly string[], cwd: string): ChildProcess {
   return spawn(file, [...args], {
     cwd,
-    env: process.env,
+    env: childEnv(),
     shell: false,
     windowsHide: true,
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -195,6 +219,7 @@ function appendTail(current: string, chunk: Buffer): string {
 interface RunningServer {
   key: string
   generation: number
+  modelId: string
   child: ChildProcess
   port: number
   exited: Promise<{ code: number | null; signal: NodeJS.Signals | null; error?: string }>
@@ -283,6 +308,7 @@ export class PersistentAudioServer {
     const port = await (this.deps.findFreePort ?? defaultFindFreePort)()
     if (request.signal?.aborted) throw new VoiceCliError('cancelled')
     const generation = ++this.generation
+    const modelId = (this.deps.modelIdFactory ?? createModelId)()
     const args = [
       '--task', 'asr',
       '--model', request.modelPath,
@@ -290,7 +316,7 @@ export class PersistentAudioServer {
       ...(request.modelSpecDir !== undefined && request.modelSpecDir !== ''
         ? ['--model-spec-override', request.modelSpecDir]
         : []),
-      '--model-id', SERVER_MODEL_ID,
+      '--model-id', modelId,
       ...request.backendArgs,
       '--host', '127.0.0.1',
       '--port', String(port),
@@ -328,7 +354,7 @@ export class PersistentAudioServer {
 
     try {
       await this.waitReady(child, port, exited, handleTail, request.signal)
-      await this.verifyModel(port, request, request.signal)
+      await this.verifyModel(port, request, modelId, request.signal)
     } catch (error) {
       // A failed start must never leave a half-started child behind: it may
       // be lingering on the port without serving (the spike's intruder).
@@ -343,7 +369,7 @@ export class PersistentAudioServer {
     }
     if (this.startingChild === child) this.startingChild = undefined
 
-    const running: RunningServer = { key, generation, child, port, exited, logTail: handleTail }
+    const running: RunningServer = { key, generation, modelId, child, port, exited, logTail: handleTail }
     // If the child dies later, drop it so the next dictation restarts cleanly.
     void exited.then(() => {
       if (this.running?.generation === generation) this.running = undefined
@@ -389,7 +415,12 @@ export class PersistentAudioServer {
     }
   }
 
-  private async verifyModel(port: number, request: AudioServerTranscribeRequest, signal?: AbortSignal): Promise<void> {
+  private async verifyModel(
+    port: number,
+    request: AudioServerTranscribeRequest,
+    modelId: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
     let body: string
     try {
       const response = await this.fetchFn()(`http://127.0.0.1:${port}/v1/models`, {
@@ -405,14 +436,20 @@ export class PersistentAudioServer {
       if (error instanceof AudioServerError) throw error
       throw new AudioServerError('audio.cpp server did not report its models', String(error))
     }
-    const entry = parseServerModels(body).find(candidate => candidate.id === SERVER_MODEL_ID)
+    const entry = parseServerModels(body).find(candidate => candidate.id === modelId)
     if (entry === undefined) {
       throw new AudioServerError(
         'audio.cpp server reported a different model than requested',
-        `GET /v1/models has no "${SERVER_MODEL_ID}" entry: ${body.slice(0, 500)}`,
+        `GET /v1/models has no "${modelId}" entry: ${body.slice(0, 500)}`,
       )
     }
-    if (entry.path !== undefined && !sameModelPath(entry.path, request.modelPath)) {
+    if (entry.path === undefined || entry.path === '') {
+      throw new AudioServerError(
+        'audio.cpp server did not report its model path',
+        `GET /v1/models entry "${modelId}" has no path: ${body.slice(0, 500)}`,
+      )
+    }
+    if (!sameModelPath(entry.path, request.modelPath)) {
       throw new AudioServerError(
         'audio.cpp server reported a different model than requested',
         `GET /v1/models reports ${entry.path}, expected ${resolve(request.modelPath)}`,
@@ -491,7 +528,7 @@ export class PersistentAudioServer {
     if (request.signal?.aborted) throw new VoiceCliError('cancelled')
 
     const form = new FormData()
-    form.append('model', SERVER_MODEL_ID)
+    form.append('model', running.modelId)
     if (request.language !== '') form.append('language', request.language)
     form.append('file', new Blob([request.audio], { type: 'audio/wav' }), 'recording.wav')
 
