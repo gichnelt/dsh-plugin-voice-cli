@@ -1,11 +1,12 @@
 /**
- * Local-only browser fence for the plugin's HTTP routes.
+ * Loopback-only network fence for the plugin's HTTP routes.
  *
- * The plugin can persist a local executable path and launch that process, so
- * its routes are restricted to the machine running the Host. Only loopback
- * sockets with a loopback Host header qualify, and the request must carry a
- * browser same-origin signal (fetch metadata, matching Origin, or the Desktop
- * shell's forwarded browser-auth cookie).
+ * This module restricts where a request may come from. It does NOT
+ * authenticate: authentication is enforced by DSH WebServer `auth:
+ * 'required'` and by the owner check in routes.ts, which trusts only the
+ * DSH-supplied peer with `principal.kind === 'owner'`. Host, Origin,
+ * Sec-Fetch-Site and Cookie headers are caller-controlled and are never
+ * treated as credentials here.
  */
 import type { IncomingMessage } from 'node:http'
 
@@ -24,21 +25,19 @@ export function isLoopbackAddress(address: string | undefined): boolean {
   return isIPv4Loopback(normalized)
 }
 
-function isLoopbackHostname(hostname: string): boolean {
-  if (hostname === 'localhost' || hostname === '[::1]') return true
-  return isIPv4Loopback(hostname)
+export function isLoopbackHostname(hostname: string): boolean {
+  const normalized = hostname.toLowerCase()
+  if (normalized === 'localhost' || normalized === '[::1]' || normalized === '::1') return true
+  return isIPv4Loopback(normalized)
 }
 
-function hasBrowserAuthCookie(header: string | undefined): boolean {
-  if (header === undefined) return false
-  return header.split(';').some(segment => {
-    const name = segment.split('=', 1)[0]?.trim() ?? ''
-    return name === 'dsh-desktop-session' || name.startsWith('dsh-auth-')
-  })
-}
-
-/** Whether one incoming request may access the Voice CLI routes. */
-export function isTrustedLocalRequest(request: IncomingMessage): boolean {
+/**
+ * Whether one incoming request came from the local machine: the socket
+ * peer is a loopback address and the Host header names a loopback host.
+ * This is an additional network-origin constraint, never an authentication
+ * result; a cross-site fetch signal is rejected as extra CSRF hardening.
+ */
+export function isLoopbackLocalRequest(request: IncomingMessage): boolean {
   if (!isLoopbackAddress(request.socket.remoteAddress)) return false
   const hostHeader = request.headers.host
   if (typeof hostHeader !== 'string' || hostHeader === '') return false
@@ -49,15 +48,6 @@ export function isTrustedLocalRequest(request: IncomingMessage): boolean {
     return false
   }
   if (!isLoopbackHostname(hostUrl.hostname)) return false
-  const site = request.headers['sec-fetch-site']
-  if (site === 'cross-site') return false
-  const origin = request.headers.origin
-  if (origin !== undefined) {
-    try {
-      if (new URL(origin).host !== hostUrl.host) return false
-    } catch {
-      return false
-    }
-  }
-  return site === 'same-origin' || origin !== undefined || hasBrowserAuthCookie(request.headers.cookie)
+  if (request.headers['sec-fetch-site'] === 'cross-site') return false
+  return true
 }

@@ -1,4 +1,4 @@
-import { createServer } from 'node:http'
+import { createServer, request as httpRequest, type IncomingMessage } from 'node:http'
 import type { ChildProcess } from 'node:child_process'
 import type { AddressInfo } from 'node:net'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -24,7 +24,8 @@ import { candidateCliPaths, detectCli, probeCliVersion, type DetectedCli } from 
 import { listPickerDirectory } from '../src/host/files.ts'
 import { pickNativeProgramFile } from '../src/host/native-file-picker.ts'
 import { VoiceCliService } from '../src/host/service.ts'
-import { makeVoiceCliRoutes } from '../src/host/routes.ts'
+import { isLoopbackAddress, isLoopbackLocalRequest } from '../src/host/guard.ts'
+import { isOwnerPeer, makeVoiceCliRoutes, type VoicePeer } from '../src/host/routes.ts'
 import { serverExecutableName, type AudioServerDeps } from '../src/host/server.ts'
 import { MAX_TTS_TEXT_CHARS, MAX_UPLOAD_BYTES, PLUGIN_VERSION, type VoiceCliSettings, type VoiceCliStatus } from '../src/protocol.ts'
 import { encodeWav } from '../src/client/recorder.ts'
@@ -202,6 +203,45 @@ describe('audio.cpp CLI helpers', () => {
     expect(result.timedOut).toBe(false)
     expect(result.stdout.trim()).toBe('hello')
     expect(result.stderr.trim()).toBe('warn')
+  })
+})
+
+describe('loopback network fence', () => {
+  function requestWith(remoteAddress: string | undefined, headers: Record<string, string>): IncomingMessage {
+    return { socket: { remoteAddress }, headers } as unknown as IncomingMessage
+  }
+
+  it('recognizes loopback socket addresses only', () => {
+    expect(isLoopbackAddress('127.0.0.1')).toBe(true)
+    expect(isLoopbackAddress('127.12.34.56')).toBe(true)
+    expect(isLoopbackAddress('::1')).toBe(true)
+    expect(isLoopbackAddress('::ffff:127.0.0.1')).toBe(true)
+    expect(isLoopbackAddress('192.168.1.10')).toBe(false)
+    expect(isLoopbackAddress('::ffff:10.0.0.1')).toBe(false)
+    expect(isLoopbackAddress(undefined)).toBe(false)
+  })
+
+  it('requires both a loopback socket and a loopback Host header', () => {
+    expect(isLoopbackLocalRequest(requestWith('127.0.0.1', { host: '127.0.0.1:3080' }))).toBe(true)
+    expect(isLoopbackLocalRequest(requestWith('::1', { host: '[::1]:3080' }))).toBe(true)
+    expect(isLoopbackLocalRequest(requestWith('127.0.0.1', { host: 'localhost:3080' }))).toBe(true)
+    expect(isLoopbackLocalRequest(requestWith('127.0.0.1', { host: 'evil.example' }))).toBe(false)
+    expect(isLoopbackLocalRequest(requestWith('192.168.1.10', { host: '127.0.0.1:3080' }))).toBe(false)
+    expect(isLoopbackLocalRequest(requestWith('127.0.0.1', {}))).toBe(false)
+  })
+
+  it('rejects cross-site fetch signals and never treats Origin or Cookie names as authentication', () => {
+    expect(isLoopbackLocalRequest(requestWith('127.0.0.1', {
+      host: '127.0.0.1:3080', 'sec-fetch-site': 'cross-site',
+    }))).toBe(false)
+    expect(isLoopbackLocalRequest(requestWith('127.0.0.1', {
+      host: '127.0.0.1:3080', origin: 'http://127.0.0.1:3080', cookie: 'dsh-auth-x=1',
+    }))).toBe(true)
+    expect(isOwnerPeer(undefined)).toBe(false)
+    expect(isOwnerPeer({})).toBe(false)
+    expect(isOwnerPeer({ principal: {} })).toBe(false)
+    expect(isOwnerPeer({ principal: { kind: 'guest' } })).toBe(false)
+    expect(isOwnerPeer({ principal: { kind: 'owner' } })).toBe(true)
   })
 })
 
@@ -608,13 +648,18 @@ describe('VoiceCliService persistent server mode', () => {
     const children: FakeServerChild[] = []
     const probes = { count: 0 }
     const modelPath = join(fixture.modelsRoot, 'Qwen3-ASR-0.6B-GGUF', 'qwen3-asr-0.6b-q8_0.gguf')
+    let modelId = ''
     const response = (body: unknown): Response => ({
       ok: true,
       status: 200,
       text: async () => (typeof body === 'string' ? body : JSON.stringify(body)),
     } as unknown as Response)
+    const { spawnProcess: customSpawn, ...otherOverrides } = overrides
     const deps: AudioServerDeps = {
-      spawnProcess: () => {
+      spawnProcess: (file, args, cwd) => {
+        const idIndex = args.indexOf('--model-id')
+        modelId = idIndex >= 0 ? args[idIndex + 1] ?? '' : ''
+        if (customSpawn !== undefined) return customSpawn(file, args, cwd)
         const child = new FakeServerChild()
         children.push(child)
         return child as unknown as ChildProcess
@@ -622,7 +667,7 @@ describe('VoiceCliService persistent server mode', () => {
       fetchFn: (async (url: string | URL) => {
         const href = String(url)
         if (href.endsWith('/health')) return response('ok')
-        if (href.endsWith('/v1/models')) return response({ data: [{ id: 'voice-cli', path: modelPath, loaded: true }] })
+        if (href.endsWith('/v1/models')) return response({ data: [{ id: modelId, path: modelPath, loaded: true }] })
         if (href.endsWith('/v1/audio/transcriptions')) return response({ text: 'Via le serveur' })
         throw new Error(`unexpected fetch ${href}`)
       }) as typeof fetch,
@@ -631,7 +676,7 @@ describe('VoiceCliService persistent server mode', () => {
         probes.count += 1
         return '0.9.7'
       },
-      ...overrides,
+      ...otherOverrides,
     }
     return { deps, children, probes }
   }
@@ -1211,8 +1256,15 @@ describe('Voice CLI HTTP routes', () => {
     }
   }
 
-  async function startServer(service: VoiceCliService, saveSettings = vi.fn(async () => undefined)) {
+  const OWNER_PEER: VoicePeer = { principal: { kind: 'owner' } }
+
+  async function startServer(
+    service: VoiceCliService,
+    saveSettings = vi.fn(async () => undefined),
+    options: { peer?: VoicePeer | undefined } = {},
+  ) {
     const routes = makeVoiceCliRoutes(service, saveSettings)
+    let peer: VoicePeer | undefined = 'peer' in options ? options.peer : OWNER_PEER
     const server = createServer((req, res) => {
       const path = new URL(req.url ?? '/', 'http://127.0.0.1').pathname
       const route = routes.find(candidate => candidate.path === path)
@@ -1221,7 +1273,7 @@ describe('Voice CLI HTTP routes', () => {
         res.end('not found')
         return
       }
-      void Promise.resolve(route.handler(req, res)).catch(() => {
+      void Promise.resolve(route.handler(req, res, peer)).catch(() => {
         if (!res.headersSent) res.writeHead(500)
         res.end()
       })
@@ -1229,7 +1281,13 @@ describe('Voice CLI HTTP routes', () => {
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
     const { port } = server.address() as AddressInfo
     const base = `http://127.0.0.1:${port}`
-    return { server, base, saveSettings, close: () => new Promise<void>(resolve => server.close(() => resolve())) }
+    return {
+      server,
+      base,
+      saveSettings,
+      setPeer: (next: VoicePeer | undefined) => { peer = next },
+      close: () => new Promise<void>(resolve => server.close(() => resolve())),
+    }
   }
 
   function fakeService(overrides: Partial<Record<string, unknown>> = {}): VoiceCliService {
@@ -1249,12 +1307,14 @@ describe('Voice CLI HTTP routes', () => {
     } as unknown as VoiceCliService
   }
 
-  it('serves status only to trusted local browser requests', async () => {
+  it('serves status only to an authenticated owner over loopback', async () => {
     const api = await startServer(fakeService())
     try {
+      api.setPeer(undefined)
       const bare = await fetch(`${api.base}/api/voice-cli/status`)
       expect(bare.status).toBe(403)
       expect(await bare.json()).toEqual({ ok: false, error: { code: 'forbidden' } })
+      api.setPeer(OWNER_PEER)
       const browser = await fetch(`${api.base}/api/voice-cli/status`, { headers: { origin: api.base } })
       expect(browser.status).toBe(200)
       const body = await browser.json() as VoiceCliStatus
@@ -1262,6 +1322,106 @@ describe('Voice CLI HTTP routes', () => {
       expect(body.modelId).toBe('model_q8')
       const post = await fetch(`${api.base}/api/voice-cli/status`, { method: 'POST', headers: { origin: api.base } })
       expect(post.status).toBe(405)
+    } finally {
+      await api.close()
+    }
+  })
+
+  it('marks every route as requiring DSH authentication', () => {
+    const routes = makeVoiceCliRoutes(fakeService(), vi.fn(async () => undefined))
+    expect(routes).toHaveLength(10)
+    expect(routes.map(route => route.auth)).toEqual(Array.from({ length: 10 }, () => 'required'))
+    expect(routes.map(route => route.path)).toEqual([
+      '/api/voice-cli/status',
+      '/api/voice-cli/config',
+      '/api/voice-cli/picker/files',
+      '/api/voice-cli/picker/native',
+      '/api/voice-cli/cli/detect',
+      '/api/voice-cli/transcribe',
+      '/api/voice-cli/speak',
+      '/api/voice-cli/download',
+      '/api/voice-cli/download/cancel',
+      '/api/voice-cli/model/remove',
+    ])
+  })
+
+  it('rejects requests without an owner peer even with forged browser headers', async () => {
+    const service = fakeService()
+    const saveSettings = vi.fn(async () => undefined)
+    const api = await startServer(service, saveSettings, { peer: undefined })
+    try {
+      const headers = {
+        origin: api.base,
+        cookie: 'dsh-desktop-session=fake; dsh-auth-x=1',
+        'sec-fetch-site': 'same-origin',
+        'content-type': 'application/json',
+      }
+      const status = await fetch(`${api.base}/api/voice-cli/status?refresh=1`, { headers })
+      expect(status.status).toBe(403)
+      const config = await fetch(`${api.base}/api/voice-cli/config`, {
+        method: 'POST', headers, body: JSON.stringify({ backend: 'cpu' }),
+      })
+      expect(config.status).toBe(403)
+      expect(await config.json()).toEqual({ ok: false, error: { code: 'forbidden' } })
+      const speak = await fetch(`${api.base}/api/voice-cli/speak`, {
+        method: 'POST', headers, body: JSON.stringify({ text: 'Bonjour' }),
+      })
+      expect(speak.status).toBe(403)
+      const picker = await fetch(`${api.base}/api/voice-cli/picker/files`, {
+        method: 'POST', headers, body: '{}',
+      })
+      expect(picker.status).toBe(403)
+      const remove = await fetch(`${api.base}/api/voice-cli/model/remove`, {
+        method: 'POST', headers, body: JSON.stringify({ modelId: 'qwen3_asr_0_6b_q8_0' }),
+      })
+      expect(remove.status).toBe(403)
+
+      expect(saveSettings).not.toHaveBeenCalled()
+      expect(service.status).not.toHaveBeenCalled()
+      expect(service.speak).not.toHaveBeenCalled()
+      expect(service.removeInstalledModel).not.toHaveBeenCalled()
+    } finally {
+      await api.close()
+    }
+  })
+
+  it('rejects a peer whose principal is not the owner', async () => {
+    const api = await startServer(fakeService(), vi.fn(async () => undefined), {
+      peer: { principal: { kind: 'guest' } },
+    })
+    try {
+      const status = await fetch(`${api.base}/api/voice-cli/status`)
+      expect(status.status).toBe(403)
+      const config = await fetch(`${api.base}/api/voice-cli/config`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ backend: 'cpu' }),
+      })
+      expect(config.status).toBe(403)
+    } finally {
+      await api.close()
+    }
+  })
+
+  it('rejects an owner request whose Host header is not loopback', async () => {
+    const api = await startServer(fakeService())
+    try {
+      const status = await new Promise<number>((resolvePromise, rejectPromise) => {
+        const url = new URL(`${api.base}/api/voice-cli/status`)
+        const request = httpRequest({
+          hostname: url.hostname,
+          port: url.port,
+          path: url.pathname,
+          method: 'GET',
+          headers: { host: 'evil.example' },
+        }, response => {
+          response.resume()
+          response.on('end', () => resolvePromise(response.statusCode ?? 0))
+        })
+        request.on('error', rejectPromise)
+        request.end()
+      })
+      expect(status).toBe(403)
     } finally {
       await api.close()
     }
@@ -1291,6 +1451,7 @@ describe('Voice CLI HTTP routes', () => {
       expect((await speak({})).status).toBe(400)
       expect((await speak('texte')).status).toBe(400)
 
+      api.setPeer(undefined)
       const anonymous = await fetch(`${api.base}/api/voice-cli/speak`, { method: 'POST', body: JSON.stringify({ text: 'Bonjour' }) })
       expect(anonymous.status).toBe(403)
 
@@ -1337,6 +1498,7 @@ describe('Voice CLI HTTP routes', () => {
       expect(body.entries.some(entry => entry.name === executable && entry.kind === 'file')).toBe(true)
       expect((await list('relative/dir')).status).toBe(400)
       expect((await list(42)).status).toBe(400)
+      api.setPeer(undefined)
       const anonymous = await fetch(`${api.base}/api/voice-cli/picker/files`, { method: 'POST', body: '{}' })
       expect(anonymous.status).toBe(403)
     } finally {
@@ -1435,8 +1597,10 @@ describe('Voice CLI HTTP routes', () => {
     const service = fakeService()
     const api = await startServer(service)
     try {
+      api.setPeer(undefined)
       const anonymous = await fetch(`${api.base}/api/voice-cli/cli/detect`, { method: 'POST' })
       expect(anonymous.status).toBe(403)
+      api.setPeer(OWNER_PEER)
       const found = await fetch(`${api.base}/api/voice-cli/cli/detect`, {
         method: 'POST',
         headers: { origin: api.base },
@@ -1484,6 +1648,7 @@ describe('Voice CLI HTTP routes', () => {
       expect((await remove({ modelId: 42 })).status).toBe(400)
       const wrongMethod = await fetch(`${api.base}/api/voice-cli/model/remove`, { method: 'GET', headers: { origin: api.base } })
       expect(wrongMethod.status).toBe(405)
+      api.setPeer(undefined)
       const anonymous = await fetch(`${api.base}/api/voice-cli/model/remove`, { method: 'POST', body: '{}' })
       expect(anonymous.status).toBe(403)
     } finally {

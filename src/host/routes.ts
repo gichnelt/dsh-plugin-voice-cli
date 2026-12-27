@@ -14,17 +14,31 @@ import {
 import { parseSettingsPatch } from './config.ts'
 import { VoiceCliError } from './errors.ts'
 import { listPickerDirectory } from './files.ts'
-import { isTrustedLocalRequest } from './guard.ts'
+import { isLoopbackLocalRequest } from './guard.ts'
 import { BodyTooLargeError, readJsonBody, readRequestBody, writeApiError, writeJson } from './http.ts'
 import { pickNativeProgramFile } from './native-file-picker.ts'
 import type { VoiceCliService } from './service.ts'
 
-/** Minimal route shape accepted by the DSH WebServer register() call. */
+/**
+ * Minimal DSH PeerScope shape the routes depend on. Structural on purpose so
+ * the plugin carries no runtime or type dependency on DSH packages.
+ */
+export interface VoicePeer {
+  readonly principal?: {
+    readonly kind?: string
+  }
+}
+
+/**
+ * Minimal route shape accepted by the DSH WebServer register() call.
+ * `auth: 'required'` makes the DSH WebServer admit only requests backed by a
+ * live authenticated Peer before the handler runs.
+ */
 export interface RouteDefinition {
   kind: 'exact'
   path: string
-  auth: 'anonymous'
-  handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>
+  auth: 'required'
+  handler: (req: IncomingMessage, res: ServerResponse, peer?: VoicePeer) => void | Promise<void>
 }
 
 /** Persistence callback implemented in the Host entry through ctx.configEditor. */
@@ -33,6 +47,8 @@ export type SaveSettings = (patch: ConfigSaveRequest) => Promise<void>
 function errorStatus(code: VoiceCliErrorCode): number {
   switch (code) {
     case 'invalid-request':
+    case 'invalid-path':
+    case 'cli-not-verified':
     case 'invalid-audio':
     case 'audio-too-long':
     case 'text-too-long':
@@ -68,25 +84,36 @@ function methodNotAllowed(res: ServerResponse, allow: string): void {
   writeApiError(res, 405, 'method-not-allowed', { allow })
 }
 
-function guard(req: IncomingMessage, res: ServerResponse): boolean {
-  if (isTrustedLocalRequest(req)) return true
+/** Whether a DSH peer speaks for the authenticated owner. */
+export function isOwnerPeer(peer: VoicePeer | undefined): boolean {
+  return peer?.principal?.kind === 'owner'
+}
+
+/**
+ * Defense in depth next to DSH's `auth: 'required'` admission: the handler
+ * itself requires an owner peer and a loopback-local request. Header values
+ * such as Origin, Sec-Fetch-Site or Cookie names never admit a request.
+ */
+export function requireOwner(req: IncomingMessage, res: ServerResponse, peer: VoicePeer | undefined): boolean {
+  if (isOwnerPeer(peer) && isLoopbackLocalRequest(req)) return true
   writeApiError(res, 403, 'forbidden')
   return false
 }
 
 /**
- * Build the exact routes. Each handler owns its response lifecycle and
- * relies on the plugin's local browser fence rather than DSH peer auth.
+ * Build the exact routes. Every route requires a DSH-authenticated owner;
+ * the loopback network fence is an additional local-only constraint, not
+ * authentication.
  */
 export function makeVoiceCliRoutes(service: VoiceCliService, saveSettings: SaveSettings): RouteDefinition[] {
   const route = (
     path: string,
-    handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>,
-  ): RouteDefinition => ({ kind: 'exact', path: `${API_PREFIX}${path}`, auth: 'anonymous', handler })
+    handler: (req: IncomingMessage, res: ServerResponse, peer?: VoicePeer) => void | Promise<void>,
+  ): RouteDefinition => ({ kind: 'exact', path: `${API_PREFIX}${path}`, auth: 'required', handler })
 
   return [
-    route('/status', async (req, res) => {
-      if (!guard(req, res)) return
+    route('/status', async (req, res, peer) => {
+      if (!requireOwner(req, res, peer)) return
       if (req.method !== 'GET') return methodNotAllowed(res, 'GET')
       try {
         const url = new URL(req.url ?? '/', 'http://127.0.0.1')
@@ -98,8 +125,8 @@ export function makeVoiceCliRoutes(service: VoiceCliService, saveSettings: SaveS
       }
     }),
 
-    route('/config', async (req, res) => {
-      if (!guard(req, res)) return
+    route('/config', async (req, res, peer) => {
+      if (!requireOwner(req, res, peer)) return
       if (req.method !== 'POST') return methodNotAllowed(res, 'POST')
       let input: unknown
       try {
@@ -127,8 +154,8 @@ export function makeVoiceCliRoutes(service: VoiceCliService, saveSettings: SaveS
       }
     }),
 
-    route('/picker/files', async (req, res) => {
-      if (!guard(req, res)) return
+    route('/picker/files', async (req, res, peer) => {
+      if (!requireOwner(req, res, peer)) return
       if (req.method !== 'POST') return methodNotAllowed(res, 'POST')
       let input: unknown
       try {
@@ -150,8 +177,8 @@ export function makeVoiceCliRoutes(service: VoiceCliService, saveSettings: SaveS
       }
     }),
 
-    route('/picker/native', async (req, res) => {
-      if (!guard(req, res)) return
+    route('/picker/native', async (req, res, peer) => {
+      if (!requireOwner(req, res, peer)) return
       if (req.method !== 'POST') return methodNotAllowed(res, 'POST')
       let input: unknown
       try {
@@ -172,8 +199,8 @@ export function makeVoiceCliRoutes(service: VoiceCliService, saveSettings: SaveS
       writeJson(res, 200, { ok: true, ...result })
     }),
 
-    route('/cli/detect', async (req, res) => {
-      if (!guard(req, res)) return
+    route('/cli/detect', async (req, res, peer) => {
+      if (!requireOwner(req, res, peer)) return
       if (req.method !== 'POST') return methodNotAllowed(res, 'POST')
       try {
         const found = await service.detectCli(true)
@@ -186,8 +213,8 @@ export function makeVoiceCliRoutes(service: VoiceCliService, saveSettings: SaveS
       }
     }),
 
-    route('/transcribe', async (req, res) => {
-      if (!guard(req, res)) return
+    route('/transcribe', async (req, res, peer) => {
+      if (!requireOwner(req, res, peer)) return
       if (req.method !== 'POST') return methodNotAllowed(res, 'POST')
       const contentType = (req.headers['content-type'] ?? '').toLowerCase()
       if (!contentType.startsWith('audio/wav') && !contentType.startsWith('application/octet-stream')) {
@@ -224,8 +251,8 @@ export function makeVoiceCliRoutes(service: VoiceCliService, saveSettings: SaveS
       }
     }),
 
-    route('/speak', async (req, res) => {
-      if (!guard(req, res)) return
+    route('/speak', async (req, res, peer) => {
+      if (!requireOwner(req, res, peer)) return
       if (req.method !== 'POST') return methodNotAllowed(res, 'POST')
       let input: unknown
       try {
@@ -271,8 +298,8 @@ export function makeVoiceCliRoutes(service: VoiceCliService, saveSettings: SaveS
       }
     }),
 
-    route('/download', async (req, res) => {
-      if (!guard(req, res)) return
+    route('/download', async (req, res, peer) => {
+      if (!requireOwner(req, res, peer)) return
       if (req.method !== 'POST') return methodNotAllowed(res, 'POST')
       let input: unknown
       try {
@@ -304,14 +331,14 @@ export function makeVoiceCliRoutes(service: VoiceCliService, saveSettings: SaveS
       }
     }),
 
-    route('/download/cancel', async (req, res) => {
-      if (!guard(req, res)) return
+    route('/download/cancel', async (req, res, peer) => {
+      if (!requireOwner(req, res, peer)) return
       if (req.method !== 'POST') return methodNotAllowed(res, 'POST')
       writeJson(res, 200, { ok: true, cancelled: service.cancelDownload() })
     }),
 
-    route('/model/remove', async (req, res) => {
-      if (!guard(req, res)) return
+    route('/model/remove', async (req, res, peer) => {
+      if (!requireOwner(req, res, peer)) return
       if (req.method !== 'POST') return methodNotAllowed(res, 'POST')
       let input: unknown
       try {

@@ -34,7 +34,10 @@ async function payloadOf(response: Response): Promise<Record<string, unknown> | 
 
 function failureOf(response: Response, payload: Record<string, unknown> | undefined): ApiFailure {
   if (isApiError(payload)) return new ApiFailure(payload.error.code, response.status, payload.error.message)
-  if (response.status === 403) return new ApiFailure('forbidden', response.status)
+  // DSH's authentication admission answers 401/403 without the plugin's JSON
+  // error body (for example when an owner session expired): surface both as
+  // the stable 'forbidden' code the UI already explains with retry guidance.
+  if (response.status === 401 || response.status === 403) return new ApiFailure('forbidden', response.status)
   return new ApiFailure('network', response.status, `request failed with status ${response.status}`)
 }
 
