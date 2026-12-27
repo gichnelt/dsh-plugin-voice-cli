@@ -1,0 +1,11 @@
+# Release-chain and manifest changes require maintainer approval before merge.
+/.github/workflows/ @EiffelBS
+/package.json @EiffelBS
+/pnpm-lock.yaml @EiffelBS
+/pnpm-workspace.yaml @EiffelBS
+/scripts/ @EiffelBS
+/SECURITY.md @EiffelBS
+/docs/releasing.md @EiffelBS
+
+# Everything else: the maintainer is the default reviewer.
+* @EiffelBS

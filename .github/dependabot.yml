@@ -1,0 +1,20 @@
+version: 2
+updates:
+  # Actions are pinned to full commit SHAs. Dependabot opens a PR when a
+  # pinned action has a newer release, keeping the `# vX.Y.Z` comment.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns: ['*']
+
+  # Development dependencies (Vitest, jsdom, TypeScript, build tooling).
+  # The published package has no runtime dependencies.
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 10
+    versioning-strategy: increase

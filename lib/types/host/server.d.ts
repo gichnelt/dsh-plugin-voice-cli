@@ -29,8 +29,14 @@
  * registered and the transcription request triggers the reload upstream.
  */
 import { type ChildProcess } from 'node:child_process';
-/** Model id the pinned server is started with (--model-id); stable across audio.cpp versions. */
-export declare const SERVER_MODEL_ID = "voice-cli";
+/** Prefix of the per-start random model id passed to the pinned server. */
+export declare const SERVER_MODEL_ID_PREFIX = "voice-cli";
+/**
+ * Generate a fresh random model id for one server start. A second process
+ * racing for the released port cannot guess the id, so a forged `/health`
+ * and `/v1/models` answer is rejected by verifyModel().
+ */
+export declare function createModelId(random?: (size: number) => Buffer): string;
 /** Failure of the persistent server transport. The caller falls back to one-shot transcription. */
 export declare class AudioServerError extends Error {
     readonly technical: string;
@@ -64,6 +70,8 @@ export interface AudioServerDeps {
     probeVersion?: (serverPath: string) => Promise<string | undefined>;
     now?: () => number;
     startupTimeoutMs?: number;
+    /** Test seam for the per-start random model id. */
+    modelIdFactory?: () => string;
 }
 /** Executable file name for the audio.cpp server on one platform. */
 export declare function serverExecutableName(platform?: NodeJS.Platform): string;
@@ -82,7 +90,11 @@ export interface ServerModelEntry {
 }
 /** Parse a GET /v1/models body into its entries; malformed bodies yield no entries. */
 export declare function parseServerModels(text: string): ServerModelEntry[];
-/** Whether two model paths name the same file, under the platform's case rules. */
+/**
+ * Whether two model paths name the same file after realpath resolution.
+ * A path that cannot be resolved is not accepted: /v1/models must report an
+ * existing canonical path matching the model that was started.
+ */
 export declare function sameModelPath(left: string, right: string, platform?: NodeJS.Platform): boolean;
 /**
  * One pinned audiocpp_server child, reused across dictations.

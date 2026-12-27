@@ -5,7 +5,7 @@
 export declare const PACKAGE_NAME = "dsh-plugin-voice-cli";
 export declare const API_PREFIX = "/api/voice-cli";
 /** Plugin version reported in status and in the copyable diagnostic. Kept in step with package.json by test. */
-export declare const PLUGIN_VERSION = "0.3.3";
+export declare const PLUGIN_VERSION = "0.3.4";
 /** Recording lengths offered in settings, in seconds (2, 5, and 10 minutes). */
 export declare const RECORDING_DURATION_OPTIONS: readonly [120, 300, 600];
 export type RecordingDurationSeconds = (typeof RECORDING_DURATION_OPTIONS)[number];
@@ -189,7 +189,7 @@ export type AutoReadAssistantRepliesMode = (typeof AUTO_READ_ASSISTANT_REPLIES_O
  * unknown stored string can never start speaking a reply by surprise.
  */
 export declare function normalizeAutoReadAssistantReplies(value: unknown): AutoReadAssistantRepliesMode;
-export type VoiceCliErrorCode = 'not-configured' | 'cli-missing' | 'cli-failed' | 'catalog-missing' | 'model-missing' | 'backend-unavailable' | 'invalid-audio' | 'audio-too-long' | 'text-too-long' | 'empty' | 'busy' | 'timeout' | 'cancelled' | 'download-unavailable' | 'download-busy' | 'insufficient-disk-space' | 'model-active' | 'unknown-package' | 'invalid-request' | 'request-too-large' | 'forbidden' | 'method-not-allowed' | 'config-unavailable' | 'config-save-failed' | 'internal';
+export type VoiceCliErrorCode = 'not-configured' | 'cli-missing' | 'cli-failed' | 'catalog-missing' | 'model-missing' | 'backend-unavailable' | 'invalid-audio' | 'audio-too-long' | 'text-too-long' | 'empty' | 'busy' | 'timeout' | 'cancelled' | 'download-unavailable' | 'download-busy' | 'insufficient-disk-space' | 'model-active' | 'unknown-package' | 'invalid-request' | 'invalid-path' | 'cli-not-verified' | 'request-too-large' | 'forbidden' | 'method-not-allowed' | 'config-unavailable' | 'config-save-failed' | 'internal';
 export interface ApiError {
     ok: false;
     error: {

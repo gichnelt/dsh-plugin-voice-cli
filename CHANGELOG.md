@@ -3,6 +3,67 @@
 What changed in each release, written for the people using the plugin.
 Installation and setup guidance lives in [`README.md`](README.md).
 
+## 0.3.4 - 2026-12-27
+
+Security release addressing the findings of the 2026-12-27 security review
+(snapshot `022f2dc`, gate BLOCK).
+
+### Security
+
+- **Plugin HTTP routes now require a DSH-authenticated owner.** All ten
+  `/api/voice-cli/*` routes register with `auth: 'required'`, and every
+  handler checks that the DSH-supplied peer is the owner
+  (`peer.principal.kind === 'owner'`) in addition to the loopback-only
+  network fence. The previous cookie-name/Origin trust heuristic
+  (`hasBrowserAuthCookie` and the "any Origin is trusted" branch) is
+  removed; forged `Host`, `Origin`, `Sec-Fetch-Site`, or `Cookie` headers
+  no longer admit a request.
+- **Executable paths are validated before saving.** A non-empty `cliPath`
+  must be an absolute path to an existing executable that answers
+  `--version` as audio.cpp; `pythonPath` must be an executable, and
+  `modelManagerPath` an executable or a readable `.py` script; an existing
+  non-empty `modelsRoot` must be a folder. Invalid targets are rejected
+  with `invalid-path` / `cli-not-verified`, and the previous value is kept.
+  Saved executable paths are canonicalized.
+- **Child processes get a minimal environment.** `audiocpp_cli`,
+  `audiocpp_server`, the model manager, and the native file picker now
+  receive an allowlist of `PATH`, `HOME`, temp/locale/GPU and Windows
+  system variables instead of the full Host environment, so DSH, Node,
+  npm, cloud, and other credential variables are not inherited.
+- **Persistent audio server port handshake hardened.** Each server start
+  uses a fresh random `--model-id`; `/v1/models` must report that exact id
+  together with an existing model path that resolves to the selected
+  model file, and the transcription POST uses the per-start id. A process
+  racing for the released port can no longer pose as the started server.
+- **Settings page no longer loads a remote avatar.** The audio.cpp creator
+  credit uses a local initials badge; opening the settings page makes no
+  external request.
+- **Release chain hardened.** Actions are pinned to full commit SHAs, tool
+  versions are exact, release build and publish are split so only the
+  protected `release` environment's publish job gets OIDC
+  `id-token: write`, and a post-publish step verifies the npm provenance
+  attestation. `SECURITY.md`, `CODEOWNERS`, Dependabot, and
+  `docs/releasing.md` were added.
+
+### Changed
+
+- **Development dependencies updated.** Vitest is upgraded to 4.1.12 and
+  the transitive `parse5` is pinned to 8.1.1 or newer via pnpm overrides;
+  the published package still ships no runtime dependencies and no
+  `node_modules`.
+- **0.3.3 provenance notice.** Version 0.3.3 was published outside the
+  release workflow and carries no provenance attestation. It is deprecated;
+  upgrade to 0.3.4 or later.
+
+### Notes
+
+- `engines.dsh` remains `>=0.3.0-rc.4`: DSH `auth: 'required'` with a
+  `PeerScope` carrying `principal.kind === 'owner'` exists in
+  0.3.0-rc.4 and 0.4.0-rc.1.
+- Windows path validation checks executable extensions; POSIX checks the
+  executable bit. A validated path is not a sandbox: the authenticated
+  owner can still choose any genuine audio.cpp binary.
+
 ## 0.3.3 - 2026-12-26
 
 ### Changed

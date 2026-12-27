@@ -203,6 +203,8 @@ export declare const en: {
     readonly 'settings.saving': "Saving…";
     readonly 'settings.saved': "Settings saved.";
     readonly 'settings.saveFailed': "Could not save settings. Try again.";
+    readonly 'settings.saveInvalidPath': "That path was not saved: it must point to an existing executable file (or an existing folder for the models folder).";
+    readonly 'settings.saveCliNotVerified': "That program was not saved because it did not answer as audio.cpp. Check the path to audiocpp_cli and its --version output.";
     readonly 'settings.downloadBusySave': "A model is downloading. Your changes will be saved when it finishes.";
     readonly 'settings.readOnly': "Settings are read-only in this profile.";
     readonly 'settings.cliFound': "Found audio.cpp {version}.";

@@ -2,20 +2,27 @@ name: release
 
 # One release gesture:
 #   1. write the user-facing entry in CHANGELOG.md under the new version heading
-#   2. bump `version` in package.json, commit
-#   3. git tag vX.Y.Z && git push origin vX.Y.Z
-# The tag publishes to npm (with provenance), and the GitHub Release body is the
-# matching CHANGELOG section — curated notes for users, not the commit log.
+#   2. bump `version` in package.json, commit, merge to the protected main branch
+#   3. git tag vX.Y.Z <main commit> && git push origin vX.Y.Z
 #
-# The release BODY is derived text, and a changelog can be corrected after the
-# tag is pushed (folding sections that were never published, say). `workflow_dispatch`
-# re-derives that body WITHOUT touching npm: dispatch it with `tag: vX.Y.Z`. npm is
-# deliberately left alone — a published version is immutable, so a republish would
-# fail with E409 and could only ever make things worse.
+# The tag runs the three-OS verification matrix, builds and packs the
+# tarball in a job without OIDC permission, then asks for approval on the
+# protected `release` environment before the publish job (the only job with
+# `id-token: write`) publishes that exact tarball to npm with provenance.
+# After publishing, the provenance attestation and registry signatures are
+# verified; a mismatch fails the run and alerts the maintainer, since a
+# published version cannot be republished.
+#
+# `workflow_dispatch` only re-derives the GitHub Release body from
+# CHANGELOG.md (dispatch it with `tag: vX.Y.Z`); npm is deliberately left
+# alone — a published version is immutable.
 #
 # One-time setup (npmjs.com): package Settings -> Trusted Publisher ->
-# GitHub Actions (user EiffelBS, repo dsh-plugin-voice-cli,
-# workflow release.yml). No NPM_TOKEN secret needed after that.
+# GitHub Actions (user EiffelBS, repo dsh-plugin-voice-cli, workflow
+# release.yml, environment release). Remove every long-lived npm token.
+# GitHub repository setup (required): environment `release` with at least
+# one required reviewer and a tag policy limited to `v*`; main/tag rulesets;
+# Actions default read-only. See docs/releasing.md.
 
 on:
   push:
@@ -33,44 +40,46 @@ concurrency:
   group: release
   cancel-in-progress: false
 
+# Least privilege at the top level: only the publish job is granted OIDC
+# (`id-token: write`), and it is gated by the protected `release` environment.
 permissions:
   contents: read
-  id-token: write
 
 jobs:
   verify:
-    # The full three-OS matrix (ci.yml) must pass before anything is
+    # The full three-OS matrix (ci.yml) must pass before anything is built or
     # published: a tag that only builds on the release runner is not a
     # release. On a manual dispatch this also re-checks the tree, even
-    # though publish itself is skipped there — notes are derived text,
-    # so publishing them from a red tree would be noise.
+    # though publish itself is skipped there.
     uses: ./.github/workflows/ci.yml
     permissions:
       contents: read
 
-  publish:
-    # NEVER on a manual dispatch: a published version cannot be republished, so
-    # the only outcome would be a failed run. The dispatch exists to rewrite
-    # release notes, which is the part that is derived text.
+  build:
+    # Build and pack in a job with NO id-token permission. `pnpm install`,
+    # tests and the build scripts therefore cannot obtain an OIDC token.
     if: github.event_name == 'push'
     needs: verify
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      tarball: ${{ steps.pack.outputs.tarball }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           # The tag IS the release: the version, the changelog section and the
           # "is it on main" check all read the checked-out history.
           fetch-depth: 0
+          persist-credentials: false
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
         with:
-          version: 12
+          version: 12.31.0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          # Node 24 ships npm 11.x, required for OIDC trusted publishing
-          # (npm publish --provenance with no NPM_TOKEN on the runner).
-          node-version: 24
+          node-version: 24.24.0
           cache: pnpm
 
       - name: Tag matches package.json version
@@ -99,20 +108,132 @@ jobs:
       - run: pnpm run typecheck
       - run: pnpm test
       - run: pnpm run build
-      - run: npm publish --provenance --access public
+
+      - name: Pack the release tarball and checksum
+        id: pack
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          npm pack --pack-destination dist
+          cd dist
+          sha256sum ./*.tgz > SHA256SUMS
+          TARBALL="$(ls ./*.tgz | head -n 1)"
+          echo "tarball=${TARBALL#./}" >> "$GITHUB_OUTPUT"
+          cat SHA256SUMS
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-package
+          path: |
+            dist/*.tgz
+            dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    # NEVER on a manual dispatch: a published version cannot be republished, so
+    # the only outcome would be a failed run. The dispatch exists to rewrite
+    # release notes, which is the part that is derived text.
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    # Protected environment: at least one required reviewer and a tag policy
+    # restricted to `v*` (repository setting, documented in docs/releasing.md).
+    # This is the only job granted OIDC and only it can publish.
+    environment: release
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-package
+          path: dist
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24.24.0
+          registry-url: https://registry.npmjs.org
+
+      - name: Verify the downloaded tarball name, version and checksum
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum -c SHA256SUMS
+          TARBALL="$(ls ./*.tgz | head -n 1)"
+          VERSION="${TAG#v}"
+          if [ "$TARBALL" != "./dsh-plugin-voice-cli-$VERSION.tgz" ]; then
+            echo "unexpected tarball $TARBALL for $TAG"
+            exit 1
+          fi
+          PKG_VERSION="$(tar -xOf "$TARBALL" package/package.json | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s).version))")"
+          if [ "$PKG_VERSION" != "$VERSION" ]; then
+            echo "tarball package version $PKG_VERSION != $VERSION"
+            exit 1
+          fi
+          echo "tarball $TARBALL matches $TAG"
+
+      - name: Publish the tarball to npm with provenance
+        run: |
+          set -euo pipefail
+          TARBALL="$(ls dist/*.tgz | head -n 1)"
+          npm publish "$TARBALL" --provenance --access public --ignore-scripts
+
+      - name: Verify the published npm provenance attestation
+        env:
+          TAG: ${{ github.ref_name }}
+          REPOSITORY: ${{ github.repository }}
+        run: node scripts/verify-provenance.mjs "$TAG" "$REPOSITORY"
+
+      - name: Verify npm registry signatures and attestations
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          VERSION="${TAG#v}"
+          WORK="$(mktemp -d)"
+          cd "$WORK"
+          npm init -y >/dev/null
+          for attempt in 1 2 3 4 5 6; do
+            if npm install --ignore-scripts --no-audit --no-fund --legacy-peer-deps \
+              --registry https://registry.npmjs.org "dsh-plugin-voice-cli@$VERSION"; then
+              break
+            fi
+            echo "registry not ready for dsh-plugin-voice-cli@$VERSION (attempt $attempt)"
+            sleep 10
+          done
+          npm audit signatures --registry https://registry.npmjs.org
 
   release-notes:
-    needs: publish
+    needs: [build, publish]
     # `needs` alone would SKIP this job when `publish` is skipped — which is
-    # exactly what a manual dispatch does. `!cancelled()` runs the notes job
-    # whenever the publish job was skipped or succeeded, and still respects an
-    # explicit cancellation.
-    if: ${{ !cancelled() }}
+    # exactly what a manual dispatch does. Run the notes job whenever the
+    # publish succeeded, or on a manual dispatch; a failed build/publish on a
+    # tag must NOT rewrite the release body.
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.publish.result == 'success') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Validate the release tag
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$'; then
+            echo "::error::unexpected release tag format: $TAG"
+            exit 1
+          fi
 
       - name: Build the release notes from the changelog
         env:

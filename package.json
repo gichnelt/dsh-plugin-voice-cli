@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-voice-cli",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "description": "Local speech-to-text dictation and read-aloud for the DeepSeek Harness composer, powered by audio.cpp, with AI-guided setup in a DSH session.",
   "license": "MIT",
   "author": "EiffelBS",
@@ -28,6 +28,7 @@
     "audio.cpp"
   ],
   "type": "module",
+  "packageManager": "pnpm@12.31.0",
   "main": "lib/index.js",
   "icon": "assets/icon.svg",
   "exports": {
@@ -94,6 +95,6 @@
     "react-dom": "^19.3.1",
     "tsdown": "0.22.2",
     "typescript": "~5.7.2",
-    "vitest": "^3.0.0"
+    "vitest": "^4.1.12"
   }
 }
