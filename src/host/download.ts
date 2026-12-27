@@ -9,6 +9,7 @@ import { spawn } from 'node:child_process'
 import { statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import type { DownloadView, ManagerView } from '../protocol.ts'
+import { childEnv } from './child-env.ts'
 import { captureCommand } from './cli.ts'
 import { installFileCandidates } from './install-layout.ts'
 
@@ -274,7 +275,7 @@ export class DownloadManager {
     try {
       child = spawn(launch.command, launch.args, {
         cwd: context.cliDir !== '' ? context.cliDir : dirname(launch.command),
-        env: { ...process.env, ...launch.env },
+        env: childEnv(launch.env),
         shell: false,
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],

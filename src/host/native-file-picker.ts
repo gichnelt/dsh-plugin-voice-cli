@@ -4,6 +4,7 @@ import { statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, resolve } from 'node:path'
 import type { NativeProgramPick } from '../protocol.ts'
+import { childEnv } from './child-env.ts'
 
 const PICKER_TIMEOUT_MS = 30 * 60 * 1000
 const DEFAULT_TITLE = 'Choose the audio.cpp program'
@@ -54,7 +55,7 @@ function runPickerCommand(
     let child: ReturnType<typeof spawn>
     try {
       child = spawn(command, args, {
-        env: { ...process.env, ...env },
+        env: childEnv(env),
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
       })

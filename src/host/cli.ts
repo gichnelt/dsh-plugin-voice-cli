@@ -7,6 +7,7 @@ import { accessSync, constants as fsConstants, existsSync, mkdirSync, mkdtempSyn
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { MAX_RECORDING_SECONDS, MAX_TTS_AUDIO_BYTES, MAX_TTS_TEXT_CHARS } from '../protocol.ts'
+import { childEnv } from './child-env.ts'
 import { VoiceCliError } from './errors.ts'
 import type { SpeechSegment } from './wav.ts'
 
@@ -61,7 +62,7 @@ export function captureCommand(
     try {
       child = spawn(file, [...args], {
         cwd: options.cwd,
-        env: options.env ?? process.env,
+        env: options.env ?? childEnv(),
         shell: false,
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -294,7 +295,7 @@ export async function transcribeWithCli(request: TranscribeRequest): Promise<str
       try {
         child = spawn(request.cliPath, args, {
           cwd: dirname(request.cliPath),
-          env: process.env,
+          env: childEnv(),
           shell: false,
           windowsHide: true,
           stdio: ['ignore', 'pipe', 'pipe'],
@@ -463,7 +464,7 @@ export async function detectSpeechWithCli(request: VadDetectionRequest): Promise
       try {
         child = spawn(request.cliPath, args, {
           cwd: dirname(request.cliPath),
-          env: process.env,
+          env: childEnv(),
           shell: false,
           windowsHide: true,
           stdio: ['ignore', 'pipe', 'pipe'],
@@ -605,7 +606,7 @@ export async function synthesizeWithCli(request: SynthesizeRequest): Promise<Uin
       try {
         child = spawn(request.cliPath, args, {
           cwd: dirname(request.cliPath),
-          env: process.env,
+          env: childEnv(),
           shell: false,
           windowsHide: true,
           stdio: ['ignore', 'pipe', 'pipe'],

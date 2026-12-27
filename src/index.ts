@@ -10,6 +10,7 @@ import type { ConfigSaveRequest } from './protocol.ts'
 import { readSettings, parseSettingsPatch } from './host/config.ts'
 import type { Config as PluginConfig } from './host/config.ts'
 import { VoiceCliError } from './host/errors.ts'
+import { validateSettingsTargets } from './host/path-validation.ts'
 import { makeVoiceCliRoutes, type RouteDefinition } from './host/routes.ts'
 import { VoiceCliService } from './host/service.ts'
 
@@ -70,8 +71,10 @@ export function apply(ctx: HostContext, config?: PluginConfig): void {
     }
     const validated = parseSettingsPatch(patch)
     if (!validated.ok) throw new VoiceCliError('invalid-request')
+    const targets = await validateSettingsTargets(validated.patch)
+    if (!targets.ok) throw new VoiceCliError(targets.reason)
     try {
-      await editor.edit(entry, current => ({ ...current, ...validated.patch }))
+      await editor.edit(entry, current => ({ ...current, ...targets.patch }))
     } catch (error) {
       throw new VoiceCliError('config-save-failed', 'settings were not saved', describeError(error))
     }
